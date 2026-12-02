@@ -47,6 +47,11 @@
   .msg .meta{font-size:11.5px; color:var(--dim); margin-bottom:3px}
   .msg .body{white-space:pre-wrap; word-break:break-word}
   .hidden{display:none !important}
+  .pick{cursor:pointer; border:1px solid var(--line); border-radius:9px; padding:9px 14px; font-size:13px; color:#9ad7fb; user-select:none}
+  .pick:hover{border-color:var(--accent)}
+  .fname{font-size:12px; color:var(--dim); flex:1; min-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  #previewWrap{margin-top:10px}
+  #preview{max-width:100%; max-height:180px; border-radius:10px; border:1px solid var(--line)}
   .foot{margin-top:14px; font-size:11.5px; color:var(--dim)}
   code{background:#0f1626; padding:1px 5px; border-radius:5px; color:#9ad7fb}
   @media (max-width:560px){ .gate{flex-direction:column} button{width:100%} }
@@ -72,6 +77,14 @@
     <section id="app" class="hidden">
       <textarea id="task" placeholder="要做的事，说清楚就行。例如：&#10;把 D:\Work 里本周新增的发票 PDF 按月份归类，重命名成 2026-12-发票-序号.pdf，不要删任何文件。"></textarea>
       <div class="row">
+        <label class="pick">📎 附图
+          <input id="file" type="file" accept="image/*" class="hidden" />
+        </label>
+        <span id="fileName" class="fname">未选图片（一次一张）</span>
+        <button id="clearImg" class="ghost hidden">去掉图</button>
+      </div>
+      <div id="previewWrap" class="hidden"><img id="preview" alt="预览" /></div>
+      <div class="row">
         <button id="send">发送任务</button>
         <button id="lock" class="ghost">退出</button>
         <div class="status" id="status">就绪</div>
@@ -88,7 +101,7 @@
   const $ = (id) => document.getElementById(id)
   const gate = $('gate'), app = $('app'), passEl = $('pass'), gateStatus = $('gateStatus')
   const taskEl = $('task'), statusEl = $('status'), feedEl = $('feed'), chEl = $('ch')
-  let topic = '', since = Math.floor(Date.now() / 1000), timer = null
+  let topic = '', since = Math.floor(Date.now() / 1000), timer = null, picked = null
 
   const setStatus = (t, cls = '') => { statusEl.textContent = t; statusEl.className = 'status ' + cls }
 
@@ -129,24 +142,49 @@
 
   async function send() {
     const body = taskEl.value.trim()
-    if (!body) { setStatus('先写任务内容', 'warn'); return }
+    const file = picked
+    if (!body && !file) { setStatus('先写任务内容或选张图', 'warn'); return }
     $('send').disabled = true
-    setStatus('发送中…')
+    setStatus(file ? '上传图片并发送…' : '发送中…')
     try {
-      const r = await fetch(`${NTFY}/${topic}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Title': 'task', 'Tags': 'sa-task', 'Priority': '3' },
-        body,
-      })
+      let r
+      if (file) {
+        // ntfy 附件：PUT 二进制，Message 头承载任务文字（浏览器只允许 latin1 头，故 URL 编码）
+        r = await fetch(`${NTFY}/${topic}`, {
+          method: 'PUT',
+          headers: {
+            'Filename': encodeURIComponent(file.name),
+            'Title': 'task',
+            'Tags': 'sa-task',
+            'Message': encodeURIComponent(body || '看这张图'),
+          },
+          body: file,
+        })
+      } else {
+        r = await fetch(`${NTFY}/${topic}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Title': 'task', 'Tags': 'sa-task', 'Priority': '3' },
+          body,
+        })
+      }
       if (!r.ok) throw new Error('HTTP ' + r.status)
       setStatus('已发送，等它接单…', 'ok')
       taskEl.value = ''
+      clearImage()
       setTimeout(poll, 1200)
     } catch (e) {
       setStatus('发不出去：' + e.message + '（口令错或网络不通）', 'err')
     } finally {
       $('send').disabled = false
     }
+  }
+
+  function clearImage() {
+    picked = null
+    $('file').value = ''
+    $('fileName').textContent = '未选图片（一次一张）'
+    $('previewWrap').classList.add('hidden')
+    $('clearImg').classList.add('hidden')
   }
 
   function enter() {
@@ -173,6 +211,20 @@
   $('send').onclick = send
   taskEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send() } })
   $('lock').onclick = lock
+
+  $('file').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0]
+    if (!f) { clearImage(); return }
+    if (!/^image\//.test(f.type)) { setStatus('只能选图片', 'warn'); clearImage(); return }
+    if (f.size > 8 * 1024 * 1024) { setStatus('图片超过 8MB，换一张小点的', 'warn'); clearImage(); return }
+    picked = f
+    $('fileName').textContent = `${f.name}（${(f.size / 1024).toFixed(0)} KB）`
+    $('preview').src = URL.createObjectURL(f)
+    $('previewWrap').classList.remove('hidden')
+    $('clearImg').classList.remove('hidden')
+    setStatus('图片已选，写点说明再发', 'ok')
+  })
+  $('clearImg').onclick = () => { clearImage(); setStatus('已去掉图片') }
 
   const saved = localStorage.getItem('sa_pass')
   if (saved) { passEl.value = saved; enter() }
