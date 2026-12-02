@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Super Agent · 派活台</title>
+<style>
+  :root{
+    --bg:#0b1020; --panel:#141b2d; --line:#243049; --txt:#e6edf7; --dim:#7f8ca6;
+    --accent:#38bdf8; --ok:#34d399; --warn:#fbbf24; --err:#f87171;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:radial-gradient(1200px 600px at 70% -10%,#1b2a4a 0%,var(--bg) 60%);
+    color:var(--txt); font:15px/1.6 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;
+    display:flex; align-items:center; justify-content:center; padding:24px;
+  }
+  .card{
+    width:100%; max-width:760px; background:var(--panel); border:1px solid var(--line);
+    border-radius:18px; box-shadow:0 24px 60px rgba(0,0,0,.45); overflow:hidden;
+  }
+  header{padding:22px 24px 0}
+  h1{margin:0; font-size:19px; letter-spacing:.3px}
+  h1 span{color:var(--accent)}
+  .sub{color:var(--dim); font-size:12.5px; margin-top:4px}
+  main{padding:18px 24px 22px}
+  .gate{display:flex; gap:10px; margin-top:14px}
+  input[type=password],textarea{
+    width:100%; background:#0f1626; color:var(--txt); border:1px solid var(--line);
+    border-radius:10px; padding:12px 14px; font:inherit; outline:none;
+  }
+  input[type=password]:focus,textarea:focus{border-color:var(--accent)}
+  textarea{min-height:132px; resize:vertical}
+  button{
+    border:0; border-radius:10px; padding:12px 18px; font:inherit; font-weight:700;
+    background:var(--accent); color:#06263a; cursor:pointer; white-space:nowrap;
+  }
+  button:disabled{opacity:.5; cursor:default}
+  button.ghost{background:transparent; color:var(--dim); border:1px solid var(--line); font-weight:400}
+  .row{display:flex; gap:10px; align-items:center; margin-top:12px; flex-wrap:wrap}
+  .status{font-size:12.5px; color:var(--dim); flex:1; min-width:180px}
+  .status.ok{color:var(--ok)} .status.err{color:var(--err)} .status.warn{color:var(--warn)}
+  .feed{margin-top:18px; border-top:1px solid var(--line); padding-top:14px; max-height:44vh; overflow:auto}
+  .msg{border-left:3px solid var(--line); padding:8px 0 8px 12px; margin-bottom:10px}
+  .msg.done{border-left-color:var(--ok)} .msg.progress{border-left-color:var(--accent)}
+  .msg .meta{font-size:11.5px; color:var(--dim); margin-bottom:3px}
+  .msg .body{white-space:pre-wrap; word-break:break-word}
+  .hidden{display:none !important}
+  .foot{margin-top:14px; font-size:11.5px; color:var(--dim)}
+  code{background:#0f1626; padding:1px 5px; border-radius:5px; color:#9ad7fb}
+  @media (max-width:560px){ .gate{flex-direction:column} button{width:100%} }
+</style>
+</head>
+<body>
+<div class="card">
+  <header>
+    <h1>Super Agent <span>· 派活台</span></h1>
+    <div class="sub">一句话派活，家里那台机器自己开 DSH 去干；结果会推回这里。</div>
+  </header>
+  <main>
+    <!-- 密码门 -->
+    <section id="gate">
+      <div class="gate">
+        <input id="pass" type="password" placeholder="访问口令" autocomplete="current-password" />
+        <button id="enter">进入</button>
+      </div>
+      <div class="row"><div class="status" id="gateStatus">口令就是通道密钥，输错则发不出去。</div></div>
+    </section>
+
+    <!-- 派活 -->
+    <section id="app" class="hidden">
+      <textarea id="task" placeholder="要做的事，说清楚就行。例如：&#10;把 D:\Work 里本周新增的发票 PDF 按月份归类，重命名成 2026-12-发票-序号.pdf，不要删任何文件。"></textarea>
+      <div class="row">
+        <button id="send">发送任务</button>
+        <button id="lock" class="ghost">退出</button>
+        <div class="status" id="status">就绪</div>
+      </div>
+      <div class="feed" id="feed"></div>
+      <div class="foot">通道：<code id="ch"></code>　·　任务单与回复同时留在本机 <code>superagent-inbox</code></div>
+    </section>
+  </main>
+</div>
+
+<script>
+(() => {
+  const NTFY = 'https://ntfy.sh'
+  const $ = (id) => document.getElementById(id)
+  const gate = $('gate'), app = $('app'), passEl = $('pass'), gateStatus = $('gateStatus')
+  const taskEl = $('task'), statusEl = $('status'), feedEl = $('feed'), chEl = $('ch')
+  let topic = '', since = Math.floor(Date.now() / 1000), timer = null
+
+  const setStatus = (t, cls = '') => { statusEl.textContent = t; statusEl.className = 'status ' + cls }
+
+  function topicOf(pw) { return 'dsh-sa-' + String(pw || '').trim().toLowerCase() }
+
+  function addMsg(ev) {
+    const wrap = document.createElement('div')
+    const done = (ev.tags || []).includes('sa-done')
+    wrap.className = 'msg ' + (done ? 'done' : 'progress')
+    const when = new Date((ev.time || Date.now() / 1000) * 1000).toLocaleTimeString()
+    const meta = document.createElement('div')
+    meta.className = 'meta'
+    meta.textContent = `${ev.title || (done ? '结果' : '进展')} · ${when}`
+    const body = document.createElement('div')
+    body.className = 'body'
+    body.textContent = ev.message || ''
+    wrap.append(meta, body)
+    feedEl.prepend(wrap)
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch(`${NTFY}/${topic}/json?poll=1&since=${since}`, { cache: 'no-store' })
+      if (!r.ok) throw new Error('HTTP ' + r.status)
+      const text = await r.text()
+      for (const line of text.split('\n')) {
+        if (!line.trim()) continue
+        let ev; try { ev = JSON.parse(line) } catch { continue }
+        if (ev.time) since = Math.max(since, ev.time + 1)
+        if (ev.event !== 'message') continue
+        if (!(ev.tags || []).includes('sa-reply')) continue
+        addMsg(ev)
+      }
+    } catch (e) {
+      // 轮询失败不打扰，下一次继续
+    }
+  }
+
+  async function send() {
+    const body = taskEl.value.trim()
+    if (!body) { setStatus('先写任务内容', 'warn'); return }
+    $('send').disabled = true
+    setStatus('发送中…')
+    try {
+      const r = await fetch(`${NTFY}/${topic}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Title': 'task', 'Tags': 'sa-task', 'Priority': '3' },
+        body,
+      })
+      if (!r.ok) throw new Error('HTTP ' + r.status)
+      setStatus('已发送，等它接单…', 'ok')
+      taskEl.value = ''
+      setTimeout(poll, 1200)
+    } catch (e) {
+      setStatus('发不出去：' + e.message + '（口令错或网络不通）', 'err')
+    } finally {
+      $('send').disabled = false
+    }
+  }
+
+  function enter() {
+    const pw = passEl.value.trim()
+    if (!pw) { gateStatus.textContent = '口令不能为空'; gateStatus.className = 'status err'; return }
+    topic = topicOf(pw)
+    chEl.textContent = topic
+    gate.classList.add('hidden'); app.classList.remove('hidden')
+    localStorage.setItem('sa_pass', pw)
+    setStatus('就绪')
+    poll(); timer = setInterval(poll, 5000)
+  }
+
+  function lock() {
+    clearInterval(timer); timer = null
+    localStorage.removeItem('sa_pass')
+    topic = ''; passEl.value = ''; feedEl.innerHTML = ''
+    app.classList.add('hidden'); gate.classList.remove('hidden')
+    gateStatus.textContent = '已退出'; gateStatus.className = 'status'
+  }
+
+  $('enter').onclick = enter
+  passEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') enter() })
+  $('send').onclick = send
+  taskEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send() } })
+  $('lock').onclick = lock
+
+  const saved = localStorage.getItem('sa_pass')
+  if (saved) { passEl.value = saved; enter() }
+})()
+</script>
+</body>
+</html>
