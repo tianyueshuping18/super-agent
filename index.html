@@ -298,7 +298,9 @@
         const n = Number(r.n) || 1
         addReply(t.id, {
           at: Number(r.at) || at,
-          kind: n >= 2 ? 'done' : 'progress',
+          // 存档里只有序号：1 = worker 已接单，2 起 = 结果。和实时记录里的 sa-ack / sa-done 对齐，
+          // 这样「历史任务」抽屉不管数据来自存档还是通道，状态一致。
+          kind: n >= 2 ? 'done' : 'ack',
           title: n >= 2 ? '结果' : '已接单',
           text: stripComments(String(r.text || '')).trim(),
           key: 'p:' + n,
