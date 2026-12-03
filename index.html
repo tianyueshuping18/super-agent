@@ -573,7 +573,8 @@
       clearImage()
       setTimeout(poll, 1200)
     } catch (e) {
-      setStatus('发不出去：' + e.message + '（口令错或网络不通）', 'err')
+      const tooBig = String(e.message || '').includes('413')
+      setStatus(tooBig ? '附件太大，服务端不收（上限约 15MB），换个小点的' : '发不出去：' + e.message + '（口令错或网络不通）', 'err')
     } finally {
       $('send').disabled = false
     }
