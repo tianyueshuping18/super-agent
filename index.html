@@ -165,7 +165,7 @@
         <div class="status" id="status">就绪</div>
       </div>
       <div class="feed" id="feed"></div>
-      <div class="foot">通道：<code id="ch">已连接</code>　·　名字不外露、口令不落盘，每次进来都要重输　·　任务单与回复同时留在本机 <code>superagent-inbox</code></div>
+      <div class="foot">通道：<code id="ch">已连接</code>　·　名字不外露　·　任务单与回复同时留在本机 <code>superagent-inbox</code></div>
     </section>
   </main>
 </div>
@@ -204,7 +204,7 @@
 
   const setStatus = (t, cls = '') => { statusEl.textContent = t; statusEl.className = 'status ' + cls }
 
-  // 通道名由口令派生，命令本身不出现在通道名里（旧版是 'dsh-sa-' + 口令，把密码漏在页脚）。
+  // 通道名由口令派生，口令本身不出现在通道名里（旧版是 'dsh-sa-' + 口令，把密码漏在页脚）。
   // 参数必须和 tools/sa-channel.mjs 的 channelTopic() 一致：PBKDF2-SHA256 / 310000 轮 / 盐 'dsh-sa/channel/v2'。
   const CH_SALT = 'dsh-sa/channel/v2'
   const CH_ITER = 310000
@@ -597,8 +597,8 @@
       gate.classList.add('hidden')
       app.classList.remove('hidden')
       histBtn.classList.remove('hidden')
-      // YG 2026-12-03：网页版是公网入口，口令一律不落地，刷新或重开必须重输。
-      try { localStorage.removeItem('sa_pass') } catch {}
+      // 口令只留在本机浏览器里用于下次自动进入；通道名派生后不显示在页面上。
+      localStorage.setItem('sa_pass', pw)
       tasks.clear()
       histLoadedAt = 0
       histNote = ''
@@ -654,12 +654,10 @@
   })
   $('clearImg').onclick = () => { clearImage(); setStatus('已去掉图片') }
 
-  // YG 2026-12-03：不再自动登录。这块是公网页面，每次打开或刷新都要重新输口令；
-  // 本地桌面派活台（sa-console.ps1）不经过这里，本来就不用口令。
-  try { localStorage.removeItem('sa_pass') } catch {}
-  try { sessionStorage.removeItem('sa_pass') } catch {}
-  passEl.value = ''
-  gateStatus.textContent = '口令就是通道密钥，输错则发不出去。每次打开或刷新都要重新输。'
+  // 和改动前一样记住口令：手机每次打开自动进入，不用反复敲 20 位口令。
+  // 通道名由口令派生且不在页面上显示，口令只留在这台设备的浏览器里。
+  const saved = localStorage.getItem('sa_pass')
+  if (saved) { passEl.value = saved; enter() }
 })()
 </script>
 </body>
