@@ -60,7 +60,8 @@
   .pick:hover{border-color:var(--accent)}
   .fname{font-size:12px; color:var(--dim); flex:1; min-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   #previewWrap{margin-top:10px}
-  #preview{max-width:100%; max-height:180px; border-radius:10px; border:1px solid var(--line)}
+  #preview,#previewVideo{max-width:100%; max-height:180px; border-radius:10px; border:1px solid var(--line)}
+  .fnote{font-size:11.5px; color:var(--dim); margin-top:6px}
   .foot{margin-top:14px; font-size:11.5px; color:var(--dim)}
   code{background:#0f1626; padding:1px 5px; border-radius:5px; color:#9ad7fb}
 
@@ -152,13 +153,14 @@
     <section id="app" class="hidden">
       <textarea id="task" placeholder="要做的事，说清楚就行。例如：&#10;把 D:\Work 里本周新增的发票 PDF 按月份归类，重命名成 2026-12-发票-序号.pdf，不要删任何文件。"></textarea>
       <div class="row">
-        <label class="pick">📎 附图
-          <input id="file" type="file" accept="image/*" class="hidden" />
+        <label class="pick">📎 加附件
+          <input id="file" type="file" class="hidden" />
         </label>
-        <span id="fileName" class="fname">未选图片（一次一张）</span>
-        <button id="clearImg" class="ghost hidden">去掉图</button>
+        <span id="fileName" class="fname">未选附件（图片 / 视频 / 文档，一次一个）</span>
+        <button id="clearImg" class="ghost hidden">去掉附件</button>
       </div>
-      <div id="previewWrap" class="hidden"><img id="preview" alt="预览" /></div>
+      <div id="previewWrap" class="hidden"><img id="preview" alt="预览" /><video id="previewVideo" class="hidden" controls playsinline preload="metadata"></video></div>
+      <div class="fnote">图片、视频、PDF、Word、表格、压缩包都行；单个不超过 15MB，一次一个。</div>
       <div class="row">
         <button id="send">发送任务</button>
         <button id="lock" class="ghost">退出</button>
@@ -196,7 +198,7 @@
   const gate = $('gate'), app = $('app'), passEl = $('pass'), gateStatus = $('gateStatus')
   const taskEl = $('task'), statusEl = $('status'), feedEl = $('feed'), chEl = $('ch')
   const histBtn = $('histBtn'), drawer = $('drawer'), histBody = $('histBody'), histMeta = $('histMeta')
-  let topic = '', since = Math.floor(Date.now() / 1000), timer = null, picked = null, entering = false
+  let topic = '', since = Math.floor(Date.now() / 1000), timer = null, picked = null, pickedUrl = '', entering = false
 
   // 历史模型：id -> { id, at, text, replies:[{kind,title,text,at,key}] }
   const tasks = new Map()
@@ -239,9 +241,10 @@
   function cleanTaskText(s) {
     let t = stripComments(decodeHeaderText(s)).trim()
     t = t.replace(/^#\s*(?:网页派活|派活|任务)[^\n]*\n+/, '')
-    t = t.replace(/附图（请用 read_image 查看后再执行任务）：\s*\n?\s*-\s*([^\n]+)/g, (m, p) => {
-      const name = String(p).split(/[\\/]/).pop() || '图片'
-      return `（附图：${name}）`
+    // 桥写的附件段：`附图/附件（…）：` 抬头 + `- 绝对路径` 行，展示时只留文件名。
+    t = t.replace(/^(?:附图|附件)（[^\n）]*）：\s*\r?\n?\s*-\s*([^\n]+)/gm, (m, p) => {
+      const name = String(p).split(/[\\/]/).pop() || '附件'
+      return `（附件：${name}）`
     })
     return t.trim()
   }
@@ -527,14 +530,15 @@
   async function send() {
     const body = taskEl.value.trim()
     const file = picked
-    if (!body && !file) { setStatus('先写任务内容或选张图', 'warn'); return }
+    if (!body && !file) { setStatus('先写任务内容或选个附件', 'warn'); return }
     $('send').disabled = true
-    setStatus(file ? '上传图片并发送…' : '发送中…')
-    const sentText = body || '看这张图'
+    setStatus(file ? '上传附件并发送…' : '发送中…')
+    const sentText = body || '看这个附件'
     try {
       let r
       if (file) {
-        // ntfy 附件：PUT 二进制，Message 头承载任务文字（浏览器只允许 latin1 头，故 URL 编码）
+        // ntfy 附件：PUT 二进制，Message 头承载任务文字（浏览器只允许 latin1 头，故 URL 编码）。
+        // ntfy 一条消息只带一个附件，所以页面保持「一次一个」；类型不再限制，图片/视频/文档都行。
         r = await fetch(`${NTFY}/${topic}`, {
           method: 'PUT',
           headers: {
@@ -558,7 +562,7 @@
         addTask({
           id: sent.id,
           at: Number(sent.time) ? Number(sent.time) * 1000 : Date.now(),
-          text: sentText + (file ? `\n（附图：${file.name}）` : ''),
+          text: sentText + (file ? `\n（附件：${file.name}）` : ''),
         })
         if (drawerOpen) renderHistory()
       }
@@ -573,11 +577,23 @@
     }
   }
 
-  // ---------- 图片与登录 ----------
+  // ---------- 附件与登录 ----------
+  const MAX_ATTACH = 15 * 1024 * 1024
+  const kindOf = (f) => {
+    const t = String((f && f.type) || '')
+    return /^image\//.test(t) ? 'image' : /^video\//.test(t) ? 'video' : 'file'
+  }
+  const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
+
   function clearImage() {
     picked = null
+    if (pickedUrl) { try { URL.revokeObjectURL(pickedUrl) } catch {} pickedUrl = '' }
     $('file').value = ''
-    $('fileName').textContent = '未选图片（一次一张）'
+    $('fileName').textContent = '未选附件（图片 / 视频 / 文档，一次一个）'
+    $('preview').removeAttribute('src')
+    $('preview').classList.remove('hidden')
+    $('previewVideo').removeAttribute('src')
+    $('previewVideo').classList.add('hidden')
     $('previewWrap').classList.add('hidden')
     $('clearImg').classList.add('hidden')
   }
@@ -643,16 +659,28 @@
   $('file').addEventListener('change', (e) => {
     const f = e.target.files && e.target.files[0]
     if (!f) { clearImage(); return }
-    if (!/^image\//.test(f.type)) { setStatus('只能选图片', 'warn'); clearImage(); return }
-    if (f.size > 8 * 1024 * 1024) { setStatus('图片超过 8MB，换一张小点的', 'warn'); clearImage(); return }
+    if (f.size > MAX_ATTACH) { setStatus(`附件 ${sizeText(f.size)}，超过 15MB，换个小点的`, 'warn'); clearImage(); return }
     picked = f
-    $('fileName').textContent = `${f.name}（${(f.size / 1024).toFixed(0)} KB）`
-    $('preview').src = URL.createObjectURL(f)
-    $('previewWrap').classList.remove('hidden')
+    const kind = kindOf(f)
+    $('fileName').textContent = `${f.name}（${sizeText(f.size)}）`
+    if (pickedUrl) { try { URL.revokeObjectURL(pickedUrl) } catch {} }
+    pickedUrl = URL.createObjectURL(f)
+    const img = $('preview'), vid = $('previewVideo')
+    if (kind === 'image') {
+      img.src = pickedUrl; img.classList.remove('hidden')
+      vid.removeAttribute('src'); vid.classList.add('hidden')
+    } else if (kind === 'video') {
+      vid.src = pickedUrl; vid.classList.remove('hidden')
+      img.removeAttribute('src'); img.classList.add('hidden')
+    } else {
+      img.removeAttribute('src'); img.classList.add('hidden')
+      vid.removeAttribute('src'); vid.classList.add('hidden')
+    }
+    $('previewWrap').classList.toggle('hidden', kind === 'file')
     $('clearImg').classList.remove('hidden')
-    setStatus('图片已选，写点说明再发', 'ok')
+    setStatus(kind === 'image' ? '图片已选，写点说明再发' : kind === 'video' ? '视频已选，写点说明再发' : '文件已选，写点说明再发', 'ok')
   })
-  $('clearImg').onclick = () => { clearImage(); setStatus('已去掉图片') }
+  $('clearImg').onclick = () => { clearImage(); setStatus('已去掉附件') }
 
   // YG 2026-12-03：不再自动登录。这块是公网页面，每次打开或刷新都要重新输口令；
   // 本地桌面派活台（sa-console.ps1）不经过这里，本来就不用口令。
