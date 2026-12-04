@@ -155,17 +155,17 @@
         <input id="pass" type="password" placeholder="访问口令" autocomplete="new-password" name="sa-gate-pass" />
         <button id="enter">进入</button>
       </div>
-      <div class="row"><div class="status" id="gateStatus">口令就是通道密钥，输错则发不出去。</div></div>
+      <div class="row"><div class="status" id="gateStatus">口令唯一校验：输错会被拒绝，进不去。v2026-12-04.2</div></div>
     </section>
 
     <!-- 派活 -->
     <section id="app" class="hidden">
       <textarea id="task" placeholder="要做的事，说清楚就行。例如：&#10;把 D:\Work 里本周新增的发票 PDF 按月份归类，重命名成 2026-12-发票-序号.pdf，不要删任何文件。"></textarea>
       <div class="row">
-        <label class="pick">📎 加附件
+        <label class="pick">📎 加附件（可多选）
           <input id="file" type="file" class="hidden" multiple />
         </label>
-        <span id="fileName" class="fname">未选附件（图片 / 视频 / 文档，可多选）</span>
+        <span id="fileName" class="fname">未选附件 · 一次可选多个，也能分几次加</span>
         <button id="clearImg" class="ghost hidden" type="button">清空附件</button>
       </div>
       <div id="files" class="files hidden"></div>
@@ -204,6 +204,11 @@
   const NTFY = 'https://ntfy.sh'
   // 本机加密历史存档（派活桥每完成一单就发布到这里），与页同源，也是隧道路径的兜底。
   const HISTORY_URL = 'https://tianyueshuping18.github.io/super-agent/history.enc'
+  // 口令校验用的小密文：明文只有一句固定话，但要口令派生出的 key 才能解开（AES-GCM 带认证标签，
+  // 错口令必然解密失败）。2026-12-04：以前 enter() 只拿口令派生通道名就放行，任意密码都能"进"，
+  // 进来的其实是个空通道、发出去的消息谁都不收——所以现在必须先过这道校验。
+  const GATE_URL = 'https://tianyueshuping18.github.io/super-agent/gate.enc'
+  const PAGE_VER = '2026-12-04.2'
   const $ = (id) => document.getElementById(id)
   const gate = $('gate'), app = $('app'), passEl = $('pass'), gateStatus = $('gateStatus')
   const taskEl = $('task'), statusEl = $('status'), feedEl = $('feed'), chEl = $('ch')
@@ -372,6 +377,38 @@
     const box = await r.json()
     const plain = await decryptBox(box, passEl.value.trim())
     return JSON.parse(plain)
+  }
+
+  // ---------- 口令校验（2026-12-04） ----------
+  // 目的：口令必须"唯一且验得过"才放行。以前输什么都能进，只是派生出一个没人订阅的通道。
+  let failCount = 0, failUntil = 0
+  async function verifyPass(pw) {
+    if (Date.now() < failUntil) {
+      throw new Error(`试错太多，${Math.ceil((failUntil - Date.now()) / 1000)} 秒后再试`)
+    }
+    let box = null
+    try {
+      const r = await fetch(`${GATE_URL}?v=${Date.now()}`, { cache: 'no-store' })
+      if (r.ok) box = await r.json()
+    } catch { box = null }
+    if (!box) {
+      // 校验文件没发布时退回用历史存档验（同一把钥匙）；两样都拿不到就不放行，
+      // 绝不退回"任意密码都能进"。
+      let hb = null
+      try {
+        const r = await fetch(`${HISTORY_URL}?v=${Date.now()}`, { cache: 'no-store' })
+        if (r.ok) hb = await r.json()
+      } catch { hb = null }
+      if (!hb) throw new Error('校验文件缺失（gate.enc），本次无法验证口令')
+      const plain = await decryptBox(hb, pw)
+      if (!plain) throw new Error('口令不对')
+      return true
+    }
+    const plain = await decryptBox(box, pw)
+    let info = null
+    try { info = JSON.parse(plain) } catch {}
+    if (!info || info.app !== 'super-agent') throw new Error('口令不对')
+    return true
   }
 
   async function fetchNtfyHistory() {
@@ -732,7 +769,7 @@
     $('clearImg').classList.toggle('hidden', n === 0)
     $('fileName').textContent = n
       ? `已选 ${n} 个附件 · 合计 ${sizeText(totalSize())}`
-      : '未选附件（图片 / 视频 / 文档，可多选）'
+      : '未选附件 · 一次可选多个，也能分几次加'
     const list = $('files')
     list.replaceChildren()
     list.classList.toggle('hidden', n === 0)
@@ -785,6 +822,8 @@
     enterBtn.disabled = true
     gateStatus.textContent = '正在校验口令、打开通道…'; gateStatus.className = 'status'
     try {
+      await verifyPass(pw)            // 先验口令：验不过就进不去（2026-12-04）
+      failCount = 0
       topic = await topicOf(pw)
       // YG 2026-12-03：通道名不显示——派生过的名字也不往页面上印。
       chEl.textContent = '已连接'
@@ -802,6 +841,8 @@
       poll()
       timer = setInterval(poll, 5000)
     } catch (e) {
+      failCount++
+      if (failCount >= 5) { failUntil = Date.now() + 60000; failCount = 0 }
       gateStatus.textContent = '进不去：' + e.message
       gateStatus.className = 'status err'
     } finally {
