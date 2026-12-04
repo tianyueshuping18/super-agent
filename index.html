@@ -59,8 +59,17 @@
   .pick{cursor:pointer; border:1px solid var(--line); border-radius:9px; padding:9px 14px; font-size:13px; color:#9ad7fb; user-select:none}
   .pick:hover{border-color:var(--accent)}
   .fname{font-size:12px; color:var(--dim); flex:1; min-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-  #previewWrap{margin-top:10px}
-  #preview,#previewVideo{max-width:100%; max-height:180px; border-radius:10px; border:1px solid var(--line)}
+  .files{margin-top:10px; display:flex; flex-direction:column; gap:6px}
+  .file-row{display:flex; align-items:center; gap:8px; background:#0f1626; border:1px solid var(--line); border-radius:9px; padding:7px 10px; font-size:12.5px}
+  .file-row .idx{flex:none; color:var(--dim); font-variant-numeric:tabular-nums}
+  .file-row .n{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .file-row .s{flex:none; color:var(--dim); font-size:11.5px}
+  .file-row .x{flex:none; width:auto !important; background:transparent; border:0; color:var(--dim); font:inherit; padding:2px 6px; cursor:pointer; border-radius:6px}
+  .file-row .x:hover{color:var(--err); background:rgba(248,113,113,.08)}
+  .thumbs{display:flex; gap:8px; flex-wrap:wrap; margin-top:10px}
+  .thumb{width:76px; height:76px; object-fit:cover; border-radius:9px; border:1px solid var(--line); background:#0f1626}
+  .thumbvid{width:160px; height:90px}
+  .thumb.more{display:flex; align-items:center; justify-content:center; color:var(--dim); font-size:12px; object-fit:unset}
   .fnote{font-size:11.5px; color:var(--dim); margin-top:6px}
   .foot{margin-top:14px; font-size:11.5px; color:var(--dim)}
   code{background:#0f1626; padding:1px 5px; border-radius:5px; color:#9ad7fb}
@@ -154,13 +163,14 @@
       <textarea id="task" placeholder="要做的事，说清楚就行。例如：&#10;把 D:\Work 里本周新增的发票 PDF 按月份归类，重命名成 2026-12-发票-序号.pdf，不要删任何文件。"></textarea>
       <div class="row">
         <label class="pick">📎 加附件
-          <input id="file" type="file" class="hidden" />
+          <input id="file" type="file" class="hidden" multiple />
         </label>
-        <span id="fileName" class="fname">未选附件（图片 / 视频 / 文档，一次一个）</span>
-        <button id="clearImg" class="ghost hidden">去掉附件</button>
+        <span id="fileName" class="fname">未选附件（图片 / 视频 / 文档，可多选）</span>
+        <button id="clearImg" class="ghost hidden" type="button">清空附件</button>
       </div>
-      <div id="previewWrap" class="hidden"><img id="preview" alt="预览" /><video id="previewVideo" class="hidden" controls playsinline preload="metadata"></video></div>
-      <div class="fnote">图片、视频、PDF、Word、表格、压缩包都行；单个不超过 15MB，一次一个。</div>
+      <div id="files" class="files hidden"></div>
+      <div id="previewWrap" class="thumbs hidden"></div>
+      <div class="fnote">图片、视频、PDF、Word、表格、压缩包都行；可一次选多个，合计不超过 15MB，多张会打包成一个任务发出。</div>
       <div class="row">
         <button id="send">发送任务</button>
         <button id="lock" class="ghost">退出</button>
@@ -198,7 +208,7 @@
   const gate = $('gate'), app = $('app'), passEl = $('pass'), gateStatus = $('gateStatus')
   const taskEl = $('task'), statusEl = $('status'), feedEl = $('feed'), chEl = $('ch')
   const histBtn = $('histBtn'), drawer = $('drawer'), histBody = $('histBody'), histMeta = $('histMeta')
-  let topic = '', since = Math.floor(Date.now() / 1000), timer = null, picked = null, pickedUrl = '', entering = false
+  let topic = '', since = Math.floor(Date.now() / 1000), timer = null, picked = [], entering = false
 
   // 历史模型：id -> { id, at, text, replies:[{kind,title,text,at,key}] }
   const tasks = new Map()
@@ -241,10 +251,15 @@
   function cleanTaskText(s) {
     let t = stripComments(decodeHeaderText(s)).trim()
     t = t.replace(/^#\s*(?:网页派活|派活|任务)[^\n]*\n+/, '')
-    // 桥写的附件段：`附图/附件（…）：` 抬头 + `- 绝对路径` 行，展示时只留文件名。
-    t = t.replace(/^(?:附图|附件)（[^\n）]*）：\s*\r?\n?\s*-\s*([^\n]+)/gm, (m, p) => {
-      const name = String(p).split(/[\\/]/).pop() || '附件'
-      return `（附件：${name}）`
+    // 桥写的附件段：`附图/附件（…）：` 抬头 + 若干 `- 绝对路径` 行，展示时只留文件名。
+    // 多附件是同一个抬头下的多行路径（打包上传后由桥解包写入），一并折叠。
+    t = t.replace(/^(?:附图|附件)（[^\n）]*）：[ \t]*(?:\r?\n)?((?:[ \t]*-[ \t]*[^\n]*\r?\n?)+)/gm, (all, block) => {
+      const names = String(block)
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^[ \t]*-[ \t]*/, '').trim())
+        .filter(Boolean)
+        .map((p) => p.split(/[\\/]/).pop() || '附件')
+      return names.length ? `（附件：${names.join('、')}）` : all
     })
     return t.trim()
   }
@@ -531,20 +546,35 @@
   // ---------- 发送 ----------
   async function send() {
     const body = taskEl.value.trim()
-    const file = picked
-    if (!body && !file) { setStatus('先写任务内容或选个附件', 'warn'); return }
+    const files = picked.map((p) => p.file)
+    if (!body && !files.length) { setStatus('先写任务内容或选个附件', 'warn'); return }
+    const total = files.reduce((sum, f) => sum + f.size, 0)
+    if (total > MAX_ATTACH) {
+      setStatus(`合计 ${sizeText(total)}，超过一次 15MB 的上限，去掉几个再发`, 'warn')
+      return
+    }
     $('send').disabled = true
-    setStatus(file ? '上传附件并发送…' : '发送中…')
-    const sentText = body || '看这个附件'
+    const sentText = body || (files.length > 1 ? '看这些附件' : '看这个附件')
     try {
+      let file = null, uploadName = ''
+      if (files.length === 1) {
+        file = files[0]
+        uploadName = file.name
+      } else if (files.length > 1) {
+        // ntfy 一条消息只带一个附件：多选时在浏览器里打成一个 zip，桥收到后解包，
+        // 仍然只落一张任务单，worker 拿到的是一组本机文件路径。
+        setStatus(`正在打包 ${files.length} 个附件…`)
+        file = await makeZip(files)
+        uploadName = `附件-${files.length}个-${stampName()}.zip`
+      }
+      setStatus(file ? '上传附件并发送…' : '发送中…')
       let r
       if (file) {
         // ntfy 附件：PUT 二进制，Message 头承载任务文字（浏览器只允许 latin1 头，故 URL 编码）。
-        // ntfy 一条消息只带一个附件，所以页面保持「一次一个」；类型不再限制，图片/视频/文档都行。
         r = await fetch(`${NTFY}/${topic}`, {
           method: 'PUT',
           headers: {
-            'Filename': encodeURIComponent(file.name),
+            'Filename': encodeURIComponent(uploadName),
             'Title': 'task',
             'Tags': 'sa-task',
             'Message': encodeURIComponent(sentText),
@@ -561,20 +591,21 @@
       if (!r.ok) throw new Error('HTTP ' + r.status)
       const sent = await r.json().catch(() => null)
       if (sent && sent.id) {
+        const note = files.length ? `\n（附件：${files.map((f) => f.name).join('、')}）` : ''
         addTask({
           id: sent.id,
           at: Number(sent.time) ? Number(sent.time) * 1000 : Date.now(),
-          text: sentText + (file ? `\n（附件：${file.name}）` : ''),
+          text: sentText + note,
         })
         if (drawerOpen) renderHistory()
       }
       setStatus('已发送，等它接单…', 'ok')
       taskEl.value = ''
-      clearImage()
+      clearPicked()
       setTimeout(poll, 1200)
     } catch (e) {
       const tooBig = String(e.message || '').includes('413')
-      setStatus(tooBig ? '附件太大，服务端不收（上限约 15MB），换个小点的' : '发不出去：' + e.message + '（口令错或网络不通）', 'err')
+      setStatus(tooBig ? '附件太大，服务端不收（合计上限约 15MB），删掉几个或换小点的' : '发不出去：' + e.message + '（口令错或网络不通）', 'err')
     } finally {
       $('send').disabled = false
     }
@@ -587,18 +618,162 @@
     return /^image\//.test(t) ? 'image' : /^video\//.test(t) ? 'video' : 'file'
   }
   const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
+  const totalSize = () => picked.reduce((sum, p) => sum + p.file.size, 0)
 
-  function clearImage() {
-    picked = null
-    if (pickedUrl) { try { URL.revokeObjectURL(pickedUrl) } catch {} pickedUrl = '' }
+  // DOS 时间戳：zip 头里用本地时间。
+  function stampName() {
+    const d = new Date()
+    const p = (n) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+  }
+
+  // ---------- 浏览器端 zip（只存储不压缩，照片本身已经压过；零依赖） ----------
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256)
+    for (let n = 0; n < 256; n++) {
+      let c = n
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1
+      t[n] = c >>> 0
+    }
+    return t
+  })()
+  function crc32(bytes) {
+    let c = 0xFFFFFFFF
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8)
+    return (c ^ 0xFFFFFFFF) >>> 0
+  }
+  function dosTime(d) {
+    return {
+      time: ((d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2)) & 0xFFFF,
+      date: (((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 0xFFFF,
+    }
+  }
+  // 同名附件在 zip 里自动加 (2)(3)，不覆盖前一张。
+  function uniqueZipName(name, used) {
+    const base = String(name || 'file').replace(/[\\/]/g, '_').trim() || 'file'
+    const dot = base.lastIndexOf('.')
+    const stem = dot > 0 ? base.slice(0, dot) : base
+    const ext = dot > 0 ? base.slice(dot) : ''
+    let out = base, i = 2
+    while (used.has(out.toLowerCase())) out = `${stem}(${i++})${ext}`
+    used.add(out.toLowerCase())
+    return out
+  }
+  async function makeZip(files) {
+    const enc = new TextEncoder()
+    const chunks = []
+    const central = []
+    const used = new Set()
+    let offset = 0
+    for (const f of files) {
+      const data = new Uint8Array(await f.arrayBuffer())
+      const name = enc.encode(uniqueZipName(f.name, used))
+      const dt = dosTime(new Date(f.lastModified || Date.now()))
+      const crc = crc32(data)
+      const local = new Uint8Array(30 + name.length)
+      const lv = new DataView(local.buffer)
+      lv.setUint32(0, 0x04034b50, true)
+      lv.setUint16(4, 20, true)
+      lv.setUint16(6, 0x0800, true)     // 文件名 UTF-8
+      lv.setUint16(8, 0, true)          // 0 = 仅存储
+      lv.setUint16(10, dt.time, true)
+      lv.setUint16(12, dt.date, true)
+      lv.setUint32(14, crc, true)
+      lv.setUint32(18, data.length, true)
+      lv.setUint32(22, data.length, true)
+      lv.setUint16(26, name.length, true)
+      lv.setUint16(28, 0, true)
+      local.set(name, 30)
+      chunks.push(local, data)
+      central.push({ name, crc, size: data.length, offset, time: dt.time, date: dt.date })
+      offset += local.length + data.length
+    }
+    const cdStart = offset
+    for (const e of central) {
+      const rec = new Uint8Array(46 + e.name.length)
+      const v = new DataView(rec.buffer)
+      v.setUint32(0, 0x02014b50, true)
+      v.setUint16(4, 20, true)
+      v.setUint16(6, 20, true)
+      v.setUint16(8, 0x0800, true)
+      v.setUint16(10, 0, true)
+      v.setUint16(12, e.time, true)
+      v.setUint16(14, e.date, true)
+      v.setUint32(16, e.crc, true)
+      v.setUint32(20, e.size, true)
+      v.setUint32(24, e.size, true)
+      v.setUint16(28, e.name.length, true)
+      v.setUint32(38, 0, true)
+      v.setUint32(42, e.offset, true)
+      rec.set(e.name, 46)
+      chunks.push(rec)
+      offset += rec.length
+    }
+    const eocd = new Uint8Array(22)
+    const ev = new DataView(eocd.buffer)
+    ev.setUint32(0, 0x06054b50, true)
+    ev.setUint16(8, central.length, true)
+    ev.setUint16(10, central.length, true)
+    ev.setUint32(12, offset - cdStart, true)
+    ev.setUint32(16, cdStart, true)
+    chunks.push(eocd)
+    return new Blob(chunks, { type: 'application/zip' })
+  }
+
+  function clearPicked() {
+    for (const p of picked) { try { URL.revokeObjectURL(p.url) } catch {} }
+    picked = []
     $('file').value = ''
-    $('fileName').textContent = '未选附件（图片 / 视频 / 文档，一次一个）'
-    $('preview').removeAttribute('src')
-    $('preview').classList.remove('hidden')
-    $('previewVideo').removeAttribute('src')
-    $('previewVideo').classList.add('hidden')
-    $('previewWrap').classList.add('hidden')
-    $('clearImg').classList.add('hidden')
+    renderPicked()
+  }
+
+  function renderPicked() {
+    const n = picked.length
+    $('clearImg').classList.toggle('hidden', n === 0)
+    $('fileName').textContent = n
+      ? `已选 ${n} 个附件 · 合计 ${sizeText(totalSize())}`
+      : '未选附件（图片 / 视频 / 文档，可多选）'
+    const list = $('files')
+    list.replaceChildren()
+    list.classList.toggle('hidden', n === 0)
+    picked.forEach((p, i) => {
+      const row = el('div', 'file-row')
+      row.append(el('span', 'idx', String(i + 1)), el('span', 'n', p.file.name), el('span', 's', sizeText(p.file.size)))
+      const x = el('button', 'x', '✕')
+      x.type = 'button'
+      x.title = '去掉这个附件'
+      x.setAttribute('aria-label', `去掉 ${p.file.name}`)
+      x.onclick = () => {
+        try { URL.revokeObjectURL(p.url) } catch {}
+        picked.splice(i, 1)
+        renderPicked()
+        setStatus(picked.length ? `已选 ${picked.length} 个附件` : '已清空附件', 'ok')
+      }
+      row.append(x)
+      list.append(row)
+    })
+    // 预览：最多 5 张图片缩略图；没有图片但有一个视频时给视频预览（保留原来的视频能力）。
+    const wrap = $('previewWrap')
+    wrap.replaceChildren()
+    const images = picked.filter((p) => p.kind === 'image')
+    for (const p of images.slice(0, 5)) {
+      const img = el('img', 'thumb')
+      img.src = p.url
+      img.alt = p.file.name
+      wrap.append(img)
+    }
+    if (images.length > 5) wrap.append(el('div', 'thumb more', `+${images.length - 5}`))
+    const video = picked.find((p) => p.kind === 'video')
+    if (!images.length && video) {
+      const v = document.createElement('video')
+      v.className = 'thumb thumbvid'
+      v.src = video.url
+      v.controls = true
+      v.playsInline = true
+      v.preload = 'metadata'
+      wrap.append(v)
+    }
+    wrap.classList.toggle('hidden', wrap.childElementCount === 0)
   }
 
   async function enter() {
@@ -641,6 +816,7 @@
     closeDrawer()
     topic = ''; passEl.value = ''; feedEl.innerHTML = ''
     tasks.clear(); histLoadedAt = 0; histNote = ''
+    clearPicked()
     app.classList.add('hidden')
     histBtn.classList.add('hidden')
     gate.classList.remove('hidden')
@@ -660,30 +836,28 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawerOpen) closeDrawer() })
 
   $('file').addEventListener('change', (e) => {
-    const f = e.target.files && e.target.files[0]
-    if (!f) { clearImage(); return }
-    if (f.size > MAX_ATTACH) { setStatus(`附件 ${sizeText(f.size)}，超过 15MB，换个小点的`, 'warn'); clearImage(); return }
-    picked = f
-    const kind = kindOf(f)
-    $('fileName').textContent = `${f.name}（${sizeText(f.size)}）`
-    if (pickedUrl) { try { URL.revokeObjectURL(pickedUrl) } catch {} }
-    pickedUrl = URL.createObjectURL(f)
-    const img = $('preview'), vid = $('previewVideo')
-    if (kind === 'image') {
-      img.src = pickedUrl; img.classList.remove('hidden')
-      vid.removeAttribute('src'); vid.classList.add('hidden')
-    } else if (kind === 'video') {
-      vid.src = pickedUrl; vid.classList.remove('hidden')
-      img.removeAttribute('src'); img.classList.add('hidden')
-    } else {
-      img.removeAttribute('src'); img.classList.add('hidden')
-      vid.removeAttribute('src'); vid.classList.add('hidden')
+    const incoming = Array.from(e.target.files || [])
+    e.target.value = ''   // 允许再次选同一个文件（追加而不是替换）
+    if (!incoming.length) return
+    const tooBig = []
+    let added = 0
+    for (const f of incoming) {
+      if (f.size > MAX_ATTACH) { tooBig.push(`${f.name}（${sizeText(f.size)}）`); continue }
+      if (picked.some((p) => p.file.name === f.name && p.file.size === f.size && p.file.lastModified === f.lastModified)) continue
+      picked.push({ file: f, kind: kindOf(f), url: URL.createObjectURL(f) })
+      added++
     }
-    $('previewWrap').classList.toggle('hidden', kind === 'file')
-    $('clearImg').classList.remove('hidden')
-    setStatus(kind === 'image' ? '图片已选，写点说明再发' : kind === 'video' ? '视频已选，写点说明再发' : '文件已选，写点说明再发', 'ok')
+    renderPicked()
+    const total = totalSize()
+    if (tooBig.length) {
+      setStatus(`这几个单个超过 15MB，没加上：${tooBig.join('、')}`, 'warn')
+    } else if (total > MAX_ATTACH) {
+      setStatus(`已选 ${picked.length} 个，合计 ${sizeText(total)}，超过 15MB 上限，去掉几个再发`, 'warn')
+    } else {
+      setStatus(added ? `已选 ${picked.length} 个附件，写点说明再发` : '这些附件已经选过了', 'ok')
+    }
   })
-  $('clearImg').onclick = () => { clearImage(); setStatus('已去掉附件') }
+  $('clearImg').onclick = () => { clearPicked(); setStatus('已清空附件') }
 
   // YG 2026-12-03：不再自动登录。这块是公网页面，每次打开或刷新都要重新输口令；
   // 本地桌面派活台（sa-console.ps1）不经过这里，本来就不用口令。
