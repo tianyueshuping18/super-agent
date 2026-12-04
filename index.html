@@ -400,11 +400,13 @@
         if (r.ok) hb = await r.json()
       } catch { hb = null }
       if (!hb) throw new Error('校验文件缺失（gate.enc），本次无法验证口令')
-      const plain = await decryptBox(hb, pw)
-      if (!plain) throw new Error('口令不对')
+      let hplain = ''
+      try { hplain = await decryptBox(hb, pw) } catch { throw new Error('口令不对（校验没过）') }
+      if (!hplain) throw new Error('口令不对（校验没过）')
       return true
     }
-    const plain = await decryptBox(box, pw)
+    let plain = ''
+    try { plain = await decryptBox(box, pw) } catch { throw new Error('口令不对（校验没过）') }
     let info = null
     try { info = JSON.parse(plain) } catch {}
     if (!info || info.app !== 'super-agent') throw new Error('口令不对')
@@ -905,7 +907,7 @@
   try { localStorage.removeItem('sa_pass') } catch {}
   try { sessionStorage.removeItem('sa_pass') } catch {}
   passEl.value = ''
-  gateStatus.textContent = '口令就是通道密钥，输错则发不出去。每次打开或刷新都要重新输。'
+  gateStatus.textContent = '口令唯一校验：输错会被直接拒绝。每次打开或刷新都要重新输。v' + PAGE_VER
 })()
 </script>
 </body>
